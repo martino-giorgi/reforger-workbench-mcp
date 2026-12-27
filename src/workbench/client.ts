@@ -10,7 +10,7 @@
  */
 
 import { Socket } from "node:net";
-import { existsSync, mkdirSync, copyFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
@@ -19,6 +19,7 @@ import { logger } from "../utils/logger.js";
 import { findWorkbenchExe } from "../utils/game-paths.js";
 import type { Config } from "../config.js";
 import { generateGproj } from "../templates/gproj.js";
+import { explainUnresponsive, scanWorkbenchWindows } from "./windows.js";
 
 const DEFAULT_CLIENT_ID = "EnfusionMCP";
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -34,7 +35,8 @@ const HANDLER_RECOMPILE_TIMEOUT_MS = 30_000;
 /** Interval between polls while waiting for handler script recompilation. */
 const HANDLER_RECOMPILE_POLL_MS = 2_000;
 
-export type WorkbenchMode = "edit" | "play" | "unknown";
+/** "no_world": the World Editor is closed or has no world loaded — neither editing nor playing is possible. */
+export type WorkbenchMode = "edit" | "play" | "no_world" | "unknown";
 
 export interface DiagnosticReport {
   host: string;
@@ -70,6 +72,8 @@ export interface WorkbenchCallOptions {
    * tool: that is exactly how a failed mutation gets reported as success.
    */
   tolerateErrorStatus?: boolean;
+  /** Do not look for blocking dialogs when the call times out (the caller expects the timeout). */
+  skipDiagnosis?: boolean;
 }
 
 export class WorkbenchError extends Error {
@@ -121,6 +125,19 @@ export class WorkbenchClient {
         }
         if (!options.skipAutoLaunch && this.config) {
           if (err.code === "CONNECTION_REFUSED") {
+            // The port is closed. That does NOT prove Workbench is not running: while it
+            // starts up, or sits on a startup dialog, the NET API is not listening yet.
+            // Launching in that case opened a second Workbench on the same project.
+            const scan = await scanWorkbenchWindows();
+            if (scan && scan.processes.length > 0) {
+              throw new WorkbenchError(
+                `Workbench is running (pid ${scan.processes.map((p) => p.pid).join(", ")}) but its NET API is not listening on ` +
+                  `${this.host}:${this.port}. It is still starting, blocked by a dialog, or the NET API is disabled ` +
+                  `(File > Options > General > Net API). No second instance was launched.` +
+                  (await explainUnresponsive()),
+                "CONNECTION_REFUSED"
+              );
+            }
             // Workbench not running — install handlers, launch, retry
             logger.info(`Workbench not running, auto-launching...`);
             await this.ensureRunning();
@@ -165,6 +182,10 @@ export class WorkbenchClient {
           }
         }
       }
+      if (err instanceof WorkbenchError && err.code === "TIMEOUT" && !options.skipDiagnosis) {
+        // A timeout is almost always a modal dialog or a long load: say which.
+        throw new WorkbenchError(err.message + (await explainUnresponsive()), "TIMEOUT");
+      }
       throw err;
     }
   }
@@ -206,7 +227,8 @@ export class WorkbenchClient {
    */
   async refreshState(): Promise<WorkbenchState> {
     try {
-      await this.call<Record<string, unknown>>("EMCP_WB_GetState");
+      // Reading the state must never start Workbench as a side effect.
+      await this.call<Record<string, unknown>>("EMCP_WB_GetState", {}, { skipAutoLaunch: true, timeout: 5000 });
       return { ...this._state };
     } catch {
       this._state = { connected: false, mode: "unknown", lastUpdated: Date.now() };
@@ -439,8 +461,9 @@ export class WorkbenchClient {
       if (mode === "edit") {
         this._state.mode = "edit";
       } else if (mode === "play" || mode === "game") {
-        // Scripts return "game" when in play mode (WorldEditorAPI unavailable)
         this._state.mode = "play";
+      } else if (mode === "no_world" || mode === "no_world_editor") {
+        this._state.mode = "no_world";
       }
       // "no_world_editor" and unrecognised values leave mode as-is (stays "unknown")
     }
@@ -460,33 +483,32 @@ export class WorkbenchClient {
       throw new WorkbenchError("No config provided — cannot recover handlers.", "LAUNCH_FAILED");
     }
 
-    // Inject into the currently-open mod (same logic as launchWorkbench).
-    const recoveryGproj = this.findFallbackGproj();
-    if (recoveryGproj) {
-      this.installHandlerScripts(dirname(recoveryGproj), true);
-      this.cleanupStandaloneAddon();
-    } else {
-      this.installHandlerScripts(undefined, true);
+    // Install into the profile and ask Workbench to reload: it does not notice new script
+    // files by itself, but the built-in ReloadScripts compiles them and registers new
+    // handler classes without a restart.
+    this.installHandlerScripts(undefined, true);
+    this.cleanupStandaloneAddon();
+    try {
+      await this.rawCall("ReloadScripts", {}, { timeout: 180_000, skipAutoLaunch: true });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (msg.includes("Compilation failed")) {
+        throw new WorkbenchError(
+          "The handler scripts are installed, but Workbench cannot reload: the project's scripts do not compile " +
+            "(or the game is running, or the Animation Editor is open). Check with the built-in ValidateScripts (wb_validate_scripts).",
+          "LAUNCH_FAILED"
+        );
+      }
+      logger.debug(`ReloadScripts after install: ${msg}`);
     }
 
-    // Wait for Workbench to detect the new files and recompile scripts.
-    // Workbench watches its script directories and recompiles automatically.
-    //
-    // The probe is EMCP_WB_Ping, which proves only that SOME handler responds.
-    // That is the right signal for the case this recovery exists for — handlers
-    // missing entirely, so Ping is missing too. It is NOT proof that the handler
-    // the caller wanted is registered: if Ping was already registered and only a
-    // NEWLY ADDED handler class is missing, this returns success on the first poll
-    // and the caller's retry then fails anyway. call() detects that and explains it
-    // rather than surfacing a bare "Undefined API func".
-    logger.info("Handler scripts installed. Waiting for Workbench to recompile...");
     const deadline = Date.now() + HANDLER_RECOMPILE_TIMEOUT_MS;
     while (Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, HANDLER_RECOMPILE_POLL_MS));
       if (await this.ping()) {
         logger.info("Handler scripts compiled and loaded.");
         return;
       }
+      await new Promise((r) => setTimeout(r, HANDLER_RECOMPILE_POLL_MS));
     }
 
     throw new WorkbenchError(
@@ -510,16 +532,13 @@ export class WorkbenchClient {
     //    addon folder in the project directory.  A standalone sibling addon will
     //    never be compiled unless the user's project explicitly depends on it.
     let resolvedGproj = gprojPath || this.findFallbackGproj();
+    this.installHandlerScripts();
     if (resolvedGproj) {
-      this.installHandlerScripts(dirname(resolvedGproj));
       // Remove any leftover standalone addon to prevent duplicate class errors.
       // If a previous session created {projectPath}/EnfusionMCP/ it would be
       // picked up as a sibling addon and cause compile-time class name conflicts.
       this.cleanupStandaloneAddon();
     } else {
-      // No project found — fall back to standalone addon as last resort and open it
-      // directly so its handlers at least compile (user's project won't be open).
-      this.installHandlerScripts();
       const fallbackBase = this.config?.projectPath;
       if (fallbackBase) {
         const standaloneGproj = join(fallbackBase, HANDLER_FOLDER, `${HANDLER_FOLDER}.gproj`);
@@ -547,6 +566,24 @@ export class WorkbenchClient {
     if (resolvedGproj) {
       args.push("-gproj", resolvedGproj);
     }
+
+    // With -gproj Workbench skips the launcher and with it the addon search paths the
+    // launcher would set: the base game addon is then not found ("Can't find
+    // '58D0FB3206B6F859' game addon!" in a modal dialog). Name the folders explicitly:
+    // the game's own addons and the Workshop downloads of the game client.
+    const gameDirForAddons = this.findGameDir();
+    if (gameDirForAddons) {
+      const addonDirs = [join(gameDirForAddons, "addons")];
+      const workshopDir = this.config?.projectPath
+        ? resolve(this.config.projectPath, "..", "..", "ArmaReforger", "addons")
+        : null;
+      if (workshopDir && existsSync(workshopDir)) addonDirs.push(workshopDir);
+      args.push("-addonsDir", addonDirs.join(","));
+    }
+
+    // Official flag, the same as answering "Yes to All" to "Script Authorization Required":
+    // without it the first screenshot, file access or process call blocks on a modal dialog.
+    args.push("-scriptAuthorizeAll");
 
     // Use the game install directory as CWD so Workbench finds base game addons
     // (data/ArmaReforger.gproj with GUID 58D0FB3206B6F859) via ./addons resolution.
@@ -679,60 +716,101 @@ export class WorkbenchClient {
   }
 
   /**
-   * Copy handler scripts into a mod directory so they compile as part of that mod.
-   * If no modDir given, installs to default project path (standalone, less useful).
+   * Folder the handler scripts are installed in: the Workbench PROFILE, not a mod.
+   *
+   * Workbench compiles `<profile>/scripts/WorkbenchGame/**` together with the open project,
+   * whatever that project is. One copy therefore serves every project, nothing is ever
+   * written into the user's mods, and nothing can be published with them by accident.
    */
-  private installHandlerScripts(modDir?: string, force = false): void {
+  private profileHandlerDir(): string | null {
+    const profile =
+      process.env.ENFUSION_PROFILE_PATH ||
+      (this.config?.projectPath ? resolve(this.config.projectPath, "..", "profile") : null);
+    if (!profile) return null;
+    return join(profile, "scripts", "WorkbenchGame", HANDLER_FOLDER);
+  }
+
+  /**
+   * Bring the installed handler scripts in line with the bundled ones.
+   * Returns true when something on disk changed (so the scripts need a reload).
+   *
+   * Copies left by older versions inside mods (Scripts/WorkbenchGame/EnfusionMCP) are
+   * removed: with the profile copy present they would be duplicate classes and break the
+   * compilation of everything.
+   */
+  private installHandlerScripts(_modDir?: string, _force = false): boolean {
     const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
     const bundledDir = join(packageRoot, "mod", "Scripts", "WorkbenchGame", HANDLER_FOLDER);
     if (!existsSync(bundledDir)) {
       logger.warn("Bundled handler scripts not found in package.");
-      return;
+      return false;
+    }
+    const target = this.profileHandlerDir();
+    if (!target) {
+      logger.warn("No project path configured — cannot locate the Workbench profile.");
+      return false;
     }
 
-    const fallbackBase = this.config?.projectPath;
-    if (!modDir && !fallbackBase) {
-      logger.warn("No modDir or projectPath configured — cannot install handler scripts.");
-      return;
+    let changed = false;
+    mkdirSync(target, { recursive: true });
+    const bundled = readdirSync(bundledDir).filter((n) => n.endsWith(".c"));
+    for (const name of bundled) {
+      const from = readFileSync(join(bundledDir, name));
+      const to = join(target, name);
+      if (existsSync(to) && readFileSync(to).equals(from)) continue;
+      writeFileSync(to, from);
+      changed = true;
     }
-    const isFallback = !modDir;
-    const targetBase = modDir || join(fallbackBase!, HANDLER_FOLDER);
-    const targetScriptsDir = join(targetBase, "Scripts", "WorkbenchGame", HANDLER_FOLDER);
-
-    // Already installed? Skip unless force-reinstalling (e.g. recovery after missing handlers)
-    if (!force && existsSync(join(targetScriptsDir, "EMCP_WB_Ping.c"))) {
-      return;
+    // Handlers that no longer exist in this version
+    for (const name of readdirSync(target)) {
+      if (name.endsWith(".c") && !bundled.includes(name)) {
+        rmSync(join(target, name), { force: true });
+        changed = true;
+      }
     }
+    for (const legacy of this.listInstalledHandlerMods()) {
+      if (this.cleanupHandlerScripts(legacy.modDir)) {
+        logger.info(`Removed the old handler copy from ${legacy.modDir} (now installed in the profile).`);
+        changed = true;
+      }
+    }
+    if (changed) logger.info(`Handler scripts installed in ${target}`);
+    return changed;
+  }
 
+  /** Install or update the handler scripts on disk without reloading. True when files changed. */
+  installHandlers(): boolean {
+    return this.installHandlerScripts();
+  }
 
-    logger.info(`Installing handler scripts to ${targetScriptsDir}`);
-    mkdirSync(targetScriptsDir, { recursive: true });
+  /** Whether the installed handlers differ from the bundled ones (no changes made). */
+  handlersOutOfDate(): boolean {
+    const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+    const bundledDir = join(packageRoot, "mod", "Scripts", "WorkbenchGame", HANDLER_FOLDER);
+    const target = this.profileHandlerDir();
+    if (!target || !existsSync(bundledDir)) return false;
+    if (this.listInstalledHandlerMods().length > 0) return true;
+    for (const name of readdirSync(bundledDir).filter((n) => n.endsWith(".c"))) {
+      const to = join(target, name);
+      if (!existsSync(to) || !readFileSync(to).equals(readFileSync(join(bundledDir, name)))) return true;
+    }
+    return false;
+  }
 
-    const files = readdirSync(bundledDir).filter((f) => f.endsWith(".c"));
+  /**
+   * Install or update the handlers and, if Workbench is running, load them with the
+   * built-in ReloadScripts (which registers new handler classes without a restart).
+   */
+  async syncHandlers(): Promise<{ changed: boolean; reloaded: boolean; note: string }> {
+    const changed = this.installHandlerScripts();
+    if (!changed) return { changed, reloaded: false, note: "Handler scripts are up to date." };
     try {
-      for (const file of files) {
-        copyFileSync(join(bundledDir, file), join(targetScriptsDir, file));
-      }
+      await this.rawCall("ReloadScripts", {}, { timeout: 180_000, skipAutoLaunch: true });
+      return { changed, reloaded: true, note: "Handler scripts updated and reloaded." };
     } catch (e) {
-      // Partial installation — clean up to avoid broken state on next attempt
-      logger.error(`Failed to install handler scripts, rolling back: ${e}`);
-      try {
-        rmSync(targetScriptsDir, { recursive: true, force: true });
-      } catch { /* best-effort cleanup */ }
-      throw e;
-    }
-
-    logger.info(`Installed ${files.length} handler scripts.`);
-
-    // When using the standalone fallback path, also write a .gproj so Workbench
-    // treats the directory as a loadable addon and compiles the handler scripts.
-    if (isFallback) {
-      const gprojPath = join(targetBase, `${HANDLER_FOLDER}.gproj`);
-      if (!existsSync(gprojPath)) {
-        const gprojContent = generateGproj({ name: HANDLER_FOLDER, title: "EnfusionMCP Handlers" });
-        writeFileSync(gprojPath, gprojContent, "utf-8");
-        logger.info(`Created standalone addon .gproj at ${gprojPath}`);
-      }
+      const msg = e instanceof Error ? e.message : String(e);
+      if (msg.includes("Cannot connect")) return { changed, reloaded: false, note: "Handler scripts updated (Workbench is not running)." };
+      return { changed, reloaded: false, note: `Handler scripts updated, but the reload failed: ${msg}` };
     }
   }
 

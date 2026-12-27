@@ -91,26 +91,25 @@ describe("requireEditMode", () => {
     if (mock) await mock.close();
   });
 
-  it("returns warning when mode is unknown", () => {
+  it("reports an unreachable Workbench instead of guessing the mode", async () => {
     client = new WorkbenchClient("127.0.0.1", 1);
-    const result = requireEditMode(client, "create entity");
+    const result = await requireEditMode(client, "create entity");
     expect(result).not.toBeNull();
-    expect(result).toContain("unknown");
-    expect(result).toContain("wb_state");
+    expect(result).toContain("not reachable");
   });
 
   it("returns null when mode is edit", async () => {
     mock = createMockWorkbench(() => ({ mode: "edit" }));
     client = new WorkbenchClient("127.0.0.1", mock.port);
     await client.call("EMCP_WB_Ping");
-    expect(requireEditMode(client, "create entity")).toBeNull();
+    expect(await requireEditMode(client, "create entity")).toBeNull();
   });
 
   it("returns warning when mode is play", async () => {
     mock = createMockWorkbench(() => ({ mode: "play" }));
     client = new WorkbenchClient("127.0.0.1", mock.port);
     await client.call("EMCP_WB_Ping");
-    const result = requireEditMode(client, "create entity");
+    const result = await requireEditMode(client, "create entity");
     expect(result).not.toBeNull();
     expect(result).toContain("play mode");
     expect(result).toContain("wb_stop");
@@ -125,26 +124,25 @@ describe("requirePlayMode", () => {
     if (mock) await mock.close();
   });
 
-  it("returns warning when mode is unknown", () => {
+  it("reports an unreachable Workbench instead of guessing the mode", async () => {
     client = new WorkbenchClient("127.0.0.1", 1);
-    const result = requirePlayMode(client, "stop");
+    const result = await requirePlayMode(client, "stop");
     expect(result).not.toBeNull();
-    expect(result).toContain("unknown");
-    expect(result).toContain("wb_state");
+    expect(result).toContain("not reachable");
   });
 
   it("returns null when mode is play", async () => {
     mock = createMockWorkbench(() => ({ mode: "play" }));
     client = new WorkbenchClient("127.0.0.1", mock.port);
     await client.call("EMCP_WB_Ping");
-    expect(requirePlayMode(client, "stop")).toBeNull();
+    expect(await requirePlayMode(client, "stop")).toBeNull();
   });
 
   it("returns warning when mode is edit", async () => {
     mock = createMockWorkbench(() => ({ mode: "edit" }));
     client = new WorkbenchClient("127.0.0.1", mock.port);
     await client.call("EMCP_WB_Ping");
-    const result = requirePlayMode(client, "stop play mode");
+    const result = await requirePlayMode(client, "stop play mode");
     expect(result).not.toBeNull();
     expect(result).toContain("edit mode");
     expect(result).toContain("wb_play");

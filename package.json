@@ -39,6 +39,8 @@
     "dist",
     "data",
     "mod",
+    "scripts/wb-windows.ps1",
+    "scripts/wb-capture.ps1",
     "README.md",
     "LICENSE"
   ],
