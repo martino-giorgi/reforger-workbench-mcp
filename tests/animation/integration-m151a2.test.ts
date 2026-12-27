@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import {
   parseAgrToStruct, parseAgfToStruct, parseAstToStruct,
   parseAsiToStruct, parseAwToStruct,
@@ -11,13 +11,23 @@ import {
 import { validateGraph } from "../../src/animation/validator.js";
 import { generateSuggestions, formatSuggestions } from "../../src/animation/suggestions.js";
 
-const BASE = "C:/Users/Steffen/Documents/My Games/ArmaReforgerWorkbench/profile/TESTANIM";
+// These are real animation files exported from a Workbench project: they are not in the
+// repository. Point ENFUSION_TEST_ANIM_DIR at a folder holding them to run this suite;
+// without them (CI, any other machine) it is skipped instead of failing.
+const BASE =
+  process.env.ENFUSION_TEST_ANIM_DIR ?? "C:/Users/Steffen/Documents/My Games/ArmaReforgerWorkbench/profile/TESTANIM";
+const AVAILABLE = existsSync(`${BASE}/M151A2.agr`);
 
 function readFile(name: string): string {
   return readFileSync(`${BASE}/${name}`, "utf-8");
 }
 
-describe("M151A2 Integration", () => {
+(AVAILABLE ? describe : describe.skip)("M151A2 Integration", () => {
+  if (!AVAILABLE) {
+    it("needs the M151A2 animation files (set ENFUSION_TEST_ANIM_DIR)", () => {});
+    return;
+  }
+
   const agrContent = readFile("M151A2.agr");
   const agfContent = readFile("M151A2.agf");
   const astContent = readFile("M151A2.ast");
