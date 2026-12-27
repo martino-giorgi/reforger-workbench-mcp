@@ -29,6 +29,27 @@ Other changes:
 
 The window, dialog and capture tools need Windows (PowerShell and UI Automation).
 
+## Credits and inspiration
+
+This is a fork of [steffenbk/enfusion-mcp-BK](https://github.com/steffenbk/enfusion-mcp-BK), itself built on the original enfusion-mcp: the offline tools, the NET API client and most of the handlers come from there.
+
+The additions were written for this repository, but the ideas behind them were found by reading how other people solved the same problems. No code was copied; these projects are where each technique was first seen, and they are worth a look:
+
+| Project | What it taught |
+|---------|----------------|
+| [alexshupen/kim-mcp](https://github.com/alexshupen/kim-mcp) | Running Enforce Script at runtime with `ScriptModule.CompileScript`; player input through `InputManager.SetActionValue` every frame, and that toggles want a one-frame press; seating the player in a vehicle. |
+| [ShelbyJenkins/milslop](https://github.com/ShelbyJenkins/milslop) | The built-in `ReloadScripts` NET API function and how it behaves; runtime script execution in game builds; input contexts for vehicles; thorough, measured notes on the NET API. |
+| [Goldwep/enfusion-workbench-mcp](https://github.com/Goldwep/enfusion-workbench-mcp) | The catalogue of built-in NET API functions (`ValidateScripts`, `IsWorkbenchRunning`, …) and how a blocked Workbench looks from the client side. |
+| [lanka-community/arma-reforger-tools-mcp](https://github.com/lanka-community/arma-reforger-tools-mcp) | That a handler added while Workbench runs is loaded by `ReloadScripts`, with no restart. |
+| [burn0ut7/reforger-mcp-server](https://github.com/burn0ut7/reforger-mcp-server) | Installing the handlers in the Workbench profile instead of the mod; the `-scriptAuthorizeAll` launch flag. |
+| [willy92wins/dayz-mcp](https://github.com/willy92wins/dayz-mcp) | A single "wait for a condition" tool that explains its timeouts; simulated input that always expires; reporting what an action actually did. |
+| [covalschi/dayz-agentic-modding-mcp](https://github.com/covalschi/dayz-agentic-modding-mcp) | A structured verdict instead of raw logs: lines grouped by shape, a fixed order of judgement, known noise kept apart; watching for modal dialogs while waiting. |
+| [GdC-Framework/gdc-enfusion-mcp](https://github.com/GdC-Framework/gdc-enfusion-mcp) | Log summaries, real menu action names, and a long list of Workbench pitfalls. |
+| [Shadow-Haven-Studios/reforger-vehicle-pipeline](https://github.com/Shadow-Haven-Studios/reforger-vehicle-pipeline) | Why a server must never open a second Workbench by itself; picking the log of the running instance. |
+| [victoryil/reforger-ai-mission-kit](https://github.com/victoryil/reforger-ai-mission-kit), [jecacs/enfusion-mcp](https://github.com/jecacs/enfusion-mcp), [fma-rc/enfusion-mcp](https://github.com/fma-rc/enfusion-mcp) | Log-driven testing outside Workbench, editor-busy guards, Linux/Proton launching — read and noted, not implemented here yet. |
+
+The NET API itself is documented by Bohemia Interactive in the [Enfusion Script API](https://community.bistudio.com/wikidata/external-data/arma-reforger/EnfusionScriptAPIPublic/Page_NetApi.html).
+
 ## Install
 
 ### Claude Code (Windows)

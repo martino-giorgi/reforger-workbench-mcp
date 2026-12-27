@@ -46,9 +46,9 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/steffenbk/enfusion-mcp-BK.git"
+    "url": "https://github.com/martino-giorgi/reforger-workbench-mcp.git"
   },
-  "homepage": "https://github.com/steffenbk/enfusion-mcp-BK",
+  "homepage": "https://github.com/martino-giorgi/reforger-workbench-mcp",
   "license": "MIT",
   "keywords": [
     "mcp",
