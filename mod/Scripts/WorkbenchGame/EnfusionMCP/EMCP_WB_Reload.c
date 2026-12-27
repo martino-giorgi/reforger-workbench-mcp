@@ -1,17 +1,26 @@
 /**
- * EMCP_WB_Reload.c - Script and plugin reload handler
+ * EMCP_WB_Reload.c - Script reload handler
  *
- * Triggers script compilation via ScriptEditor module.
+ * Recompiles and reloads the scripts (game and Workbench ones) through the menu action
+ * "Plugins > Settings > Reload WB Scripts" of the World Editor, the only path that is known
+ * to work from script. The reload tears down the script VM this handler runs in, so the
+ * caller usually gets a timeout instead of an answer: it must poll EMCP_WB_Ping afterwards.
+ *
+ * If the world has unsaved changes Workbench opens a modal "save changes" dialog that blocks
+ * the reload until someone clicks: pass save = 1 to save the world first.
+ *
  * Called via NET API TCP protocol: APIFunc = "EMCP_WB_Reload"
  */
 
 class EMCP_WB_ReloadRequest : JsonApiStruct
 {
 	string target;
+	int save;
 
 	void EMCP_WB_ReloadRequest()
 	{
 		RegV("target");
+		RegV("save");
 	}
 }
 
@@ -38,93 +47,52 @@ class EMCP_WB_Reload : NetApiHandler
 	{
 		EMCP_WB_ReloadRequest req = EMCP_WB_ReloadRequest.Cast(request);
 		EMCP_WB_ReloadResponse resp = new EMCP_WB_ReloadResponse();
+		resp.status = "error";
 
-		string target = req.target;
-		if (target == "")
-			target = "scripts";
-
-		array<string> results = {};
-
-		if (target == "scripts" || target == "both")
+		string detail;
+		string mode = EMCP_WB_Util.DetectMode(detail);
+		if (mode == "play")
 		{
-			ScriptEditor scriptEditor = Workbench.GetModule(ScriptEditor);
-			if (scriptEditor)
+			resp.message = "Cannot reload scripts in play mode: stop the game first";
+			return resp;
+		}
+
+		// The reload action lives in the World Editor menus
+		Workbench.OpenModule(WorldEditor);
+		WorldEditor worldEditor = Workbench.GetModule(WorldEditor);
+		if (!worldEditor)
+		{
+			resp.message = "WorldEditor module not available (open the World Editor)";
+			return resp;
+		}
+
+		string saved;
+		if (req.save == 1)
+		{
+			WorldEditorAPI api = worldEditor.GetApi();
+			string worldPath;
+			if (api)
+				api.GetWorldPath(worldPath);
+
+			if (!worldPath.IsEmpty())
 			{
-				// Try known menu paths for script compilation in ScriptEditor
-				array<string> menuPath = {};
-				bool compiled = false;
-
-				// Try "Script, Compile" first
-				menuPath.Insert("Script");
-				menuPath.Insert("Compile");
-				compiled = scriptEditor.ExecuteAction(menuPath);
-
-				if (!compiled)
-				{
-					// Try "Build, Compile All"
-					menuPath.Clear();
-					menuPath.Insert("Build");
-					menuPath.Insert("Compile All");
-					compiled = scriptEditor.ExecuteAction(menuPath);
-				}
-
-				if (!compiled)
-				{
-					// Try "Script, Compile All"
-					menuPath.Clear();
-					menuPath.Insert("Script");
-					menuPath.Insert("Compile All");
-					compiled = scriptEditor.ExecuteAction(menuPath);
-				}
-
-				if (!compiled)
-				{
-					// Try via WorldEditor as fallback
-					WorldEditor worldEditor = Workbench.GetModule(WorldEditor);
-					if (worldEditor)
-					{
-						menuPath.Clear();
-						menuPath.Insert("Plugins");
-						menuPath.Insert("Reload Scripts");
-						compiled = worldEditor.ExecuteAction(menuPath);
-					}
-				}
-
-				results.Insert("Scripts: compilation triggered (ExecuteAction=" + compiled.ToString() + ")");
-			}
-			else
-			{
-				results.Insert("Scripts: ScriptEditor module not available");
+				if (worldEditor.Save())
+					saved = "world saved, ";
+				else
+					saved = "world save returned false, ";
 			}
 		}
 
-		if (target == "plugins" || target == "both")
+		array<string> menuPath = {"Plugins", "Settings", "Reload WB Scripts"};
+		bool executed = worldEditor.ExecuteAction(menuPath);
+		if (!executed)
 		{
-			ResourceManager resMgr = Workbench.GetModule(ResourceManager);
-			if (resMgr)
-			{
-				array<string> menuPath = {};
-				menuPath.Insert("Plugins");
-				menuPath.Insert("Reload");
-				bool result = resMgr.ExecuteAction(menuPath);
-				results.Insert("Plugins: reload triggered (ExecuteAction=" + result.ToString() + ")");
-			}
-			else
-			{
-				results.Insert("Plugins: ResourceManager module not available");
-			}
+			resp.message = saved + "menu action 'Plugins > Settings > Reload WB Scripts' was not found";
+			return resp;
 		}
 
 		resp.status = "ok";
-		string msg = "";
-		for (int i = 0; i < results.Count(); i++)
-		{
-			if (i > 0)
-				msg = msg + " | ";
-			msg = msg + results[i];
-		}
-		resp.message = msg;
-
+		resp.message = saved + "script reload triggered";
 		return resp;
 	}
 }

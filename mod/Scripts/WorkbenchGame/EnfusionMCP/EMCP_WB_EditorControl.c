@@ -26,12 +26,14 @@ class EMCP_WB_EditorControlResponse : JsonApiStruct
 	string status;
 	string action;
 	string message;
+	string mode;
 
 	void EMCP_WB_EditorControlResponse()
 	{
 		RegV("status");
 		RegV("action");
 		RegV("message");
+		RegV("mode");
 	}
 }
 
@@ -47,95 +49,133 @@ class EMCP_WB_EditorControl : NetApiHandler
 		EMCP_WB_EditorControlRequest req = EMCP_WB_EditorControlRequest.Cast(request);
 		EMCP_WB_EditorControlResponse resp = new EMCP_WB_EditorControlResponse();
 		resp.action = req.action;
+		resp.status = "error";
+
+		string detail;
+		string mode = EMCP_WB_Util.DetectMode(detail);
+
+		if (req.action == "openResource")
+		{
+			if (req.path == "")
+			{
+				resp.message = "path parameter required for openResource action";
+				return resp;
+			}
+
+			string lowerPath = req.path;
+			lowerPath.ToLower();
+			bool opened;
+			if (lowerPath.EndsWith(".ent"))
+			{
+				// A world: the World Editor has to be open before it can load anything
+				if (mode == "play")
+				{
+					resp.message = "Cannot open a world while the game is running: stop play mode first";
+					return resp;
+				}
+
+				Workbench.OpenModule(WorldEditor);
+				WorldEditor worldModule = Workbench.GetModule(WorldEditor);
+				if (!worldModule)
+				{
+					resp.message = "The World Editor module could not be opened";
+					return resp;
+				}
+
+				opened = worldModule.SetOpenedResource(req.path);
+			}
+			else
+			{
+				opened = Workbench.OpenResource(req.path);
+			}
+
+			if (!opened)
+			{
+				resp.message = "The resource could not be opened: " + req.path;
+				return resp;
+			}
+
+			resp.status = "ok";
+			resp.message = "Opened resource: " + req.path;
+			resp.mode = EMCP_WB_Util.DetectMode(detail);
+			return resp;
+		}
 
 		WorldEditor worldEditor = Workbench.GetModule(WorldEditor);
-		if (!worldEditor)
+		if (!worldEditor || mode == "no_world")
 		{
-			resp.status = "error";
-			resp.message = "WorldEditor module not available";
+			resp.mode = mode;
+			resp.message = "No world is loaded in the World Editor (" + detail + "): open a world (.ent) first";
 			return resp;
 		}
 
 		if (req.action == "play")
 		{
-			worldEditor.SwitchToGameMode(req.debugMode, req.fullScreen);
+			if (mode == "play")
+			{
+				resp.message = "Already in play mode";
+			}
+			else
+			{
+				worldEditor.SwitchToGameMode(req.debugMode, req.fullScreen);
+				resp.message = "Switching to play mode";
+			}
+
 			resp.status = "ok";
-			resp.message = "Switched to game mode";
 		}
 		else if (req.action == "stop")
 		{
-			worldEditor.SwitchToEditMode();
+			if (mode == "edit")
+			{
+				resp.message = "Already in edit mode";
+			}
+			else
+			{
+				worldEditor.SwitchToEditMode();
+				resp.message = "Switching to edit mode";
+			}
+
 			resp.status = "ok";
-			resp.message = "Switched to edit mode";
 		}
-		else if (req.action == "save")
+		else if (req.action == "save" || req.action == "saveAs")
 		{
-			bool saved = worldEditor.Save();
-			resp.status = "ok";
-			if (saved)
+			if (mode == "play")
+			{
+				resp.message = "Cannot save while the game is running: stop play mode first";
+				return resp;
+			}
+
+			if (worldEditor.Save())
 				resp.message = "World saved";
 			else
 				resp.message = "Save returned false (may already be up to date)";
-		}
-		else if (req.action == "saveAs")
-		{
-			// WorldEditor does not expose SaveAs directly; fall back to Save
-			bool saved = worldEditor.Save();
+
+			if (req.action == "saveAs")
+				resp.message += " (Save As is not exposed to scripts: saved in place)";
+
 			resp.status = "ok";
-			resp.message = "SaveAs not available, used Save instead";
 		}
-		else if (req.action == "undo")
+		else if (req.action == "undo" || req.action == "redo")
 		{
-			WorldEditorAPI api = worldEditor.GetApi();
-			if (api)
+			array<string> menuPath = {"Edit", "Undo"};
+			if (req.action == "redo")
+				menuPath[1] = "Redo";
+
+			if (!worldEditor.ExecuteAction(menuPath))
 			{
-				// Undo is available via GameWorldEditor or WorldEditorIngame
-				// Use ExecuteAction as a safe fallback
-				array<string> menuPath = {};
-				menuPath.Insert("Edit");
-				menuPath.Insert("Undo");
-				worldEditor.ExecuteAction(menuPath);
-				resp.status = "ok";
-				resp.message = "Undo executed";
+				resp.message = "Menu action Edit > " + menuPath[1] + " is not available";
+				return resp;
 			}
-			else
-			{
-				resp.status = "error";
-				resp.message = "WorldEditorAPI not available for undo";
-			}
-		}
-		else if (req.action == "redo")
-		{
-			array<string> menuPath = {};
-			menuPath.Insert("Edit");
-			menuPath.Insert("Redo");
-			worldEditor.ExecuteAction(menuPath);
+
 			resp.status = "ok";
-			resp.message = "Redo executed";
-		}
-		else if (req.action == "openResource")
-		{
-			if (req.path == "")
-			{
-				resp.status = "error";
-				resp.message = "path parameter required for openResource action";
-			}
-			else
-			{
-				bool opened = worldEditor.SetOpenedResource(req.path);
-				resp.status = "ok";
-				if (opened)
-					resp.message = "Opened resource: " + req.path;
-				else
-					resp.message = "SetOpenedResource returned false for: " + req.path;
-			}
+			resp.message = menuPath[1] + " executed";
 		}
 		else
 		{
-			resp.status = "error";
 			resp.message = "Unknown action: " + req.action + ". Valid: play, stop, save, saveAs, undo, redo, openResource";
 		}
 
+		resp.mode = EMCP_WB_Util.DetectMode(detail);
 		return resp;
 	}
 }

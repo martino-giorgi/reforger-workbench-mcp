@@ -1,9 +1,10 @@
 /**
  * EMCP_WB_Layers.c - Layer management handler
  *
- * Actions: list, getActive, setVisible, getEntityLayer
- * Layer operations in WorldEditorAPI are limited in the public API.
- * Layers are identified by IDs from IEntitySource.GetLayerID().
+ * Actions: list, getActive, setActive, create, getEntityLayer, moveEntity,
+ *          isVisible, getInfo, lock, unlock, toggleLock
+ * A layer is given as its path/name ("default", "Campo") or its numeric id.
+ * All actions work on the current sub-scene unless subScene is given.
  *
  * Called via NET API TCP protocol: APIFunc = "EMCP_WB_Layers"
  */
@@ -13,16 +14,18 @@ class EMCP_WB_LayersRequest : JsonApiStruct
 	string action;
 	int subScene;
 	string entityName;
-	bool visible;
 	string layerPath;
+	string name;
+	string parentPath;
 
 	void EMCP_WB_LayersRequest()
 	{
 		RegV("action");
 		RegV("subScene");
 		RegV("entityName");
-		RegV("visible");
 		RegV("layerPath");
+		RegV("name");
+		RegV("parentPath");
 		subScene = -1;
 	}
 }
@@ -34,14 +37,20 @@ class EMCP_WB_LayersResponse : JsonApiStruct
 	string action;
 	int currentSubScene;
 	int layerID;
+	string layerPath;
+	string activeLayer;
 	bool layerVisible;
 	bool layerLocked;
 	bool layerActive;
 	int layerEntityCount;
 
 	// Layer data collected for list
-	ref array<int> m_aLayerIDs;
-	ref array<int> m_aEntityCounts;
+	ref array<int> m_aLayerIDs = {};
+	ref array<string> m_aPaths = {};
+	ref array<int> m_aEntityCounts = {};
+	ref array<bool> m_aVisible = {};
+	ref array<bool> m_aLocked = {};
+	ref array<bool> m_aActive = {};
 
 	void EMCP_WB_LayersResponse()
 	{
@@ -50,49 +59,74 @@ class EMCP_WB_LayersResponse : JsonApiStruct
 		RegV("action");
 		RegV("currentSubScene");
 		RegV("layerID");
+		RegV("layerPath");
+		RegV("activeLayer");
 		RegV("layerVisible");
 		RegV("layerLocked");
 		RegV("layerActive");
 		RegV("layerEntityCount");
-
-		m_aLayerIDs = {};
-		m_aEntityCounts = {};
 	}
 
 	override void OnPack()
 	{
-		if (m_aLayerIDs.Count() > 0)
+		if (m_aLayerIDs.Count() == 0)
+			return;
+
+		StartArray("layers");
+		for (int i = 0; i < m_aLayerIDs.Count(); i++)
 		{
-			StartArray("layers");
-			for (int i = 0; i < m_aLayerIDs.Count(); i++)
-			{
-				StartObject("");
-				StoreInteger("layerID", m_aLayerIDs[i]);
-				StoreInteger("entityCount", m_aEntityCounts[i]);
-				EndObject();
-			}
-			EndArray();
+			StartObject("");
+			StoreInteger("layerID", m_aLayerIDs[i]);
+			StoreString("path", m_aPaths[i]);
+			StoreInteger("entityCount", m_aEntityCounts[i]);
+			StoreBoolean("visible", m_aVisible[i]);
+			StoreBoolean("locked", m_aLocked[i]);
+			StoreBoolean("active", m_aActive[i]);
+			EndObject();
 		}
+		EndArray();
 	}
 }
 
 class EMCP_WB_Layers : NetApiHandler
 {
+	//! Highest layer id probed by "list" and how many empty ids in a row end the scan
+	protected static const int MAX_LAYER_ID = 256;
+	protected static const int MAX_GAP = 16;
+
+	//------------------------------------------------------------------------------------------------
 	override JsonApiStruct GetRequest()
 	{
 		return new EMCP_WB_LayersRequest();
 	}
 
+	//------------------------------------------------------------------------------------------------
+	//! Entities of that sub-scene per layer id
+	protected static void CountEntities(WorldEditorAPI api, int subScene, notnull map<int, int> counts)
+	{
+		int entityCount = api.GetEditorEntityCount();
+		for (int i = 0; i < entityCount; i++)
+		{
+			IEntitySource entSrc = api.GetEditorEntity(i);
+			if (!entSrc || entSrc.GetSubScene() != subScene)
+				continue;
+
+			int lid = entSrc.GetLayerID();
+			counts.Set(lid, counts.Get(lid) + 1);
+		}
+	}
+
+	//------------------------------------------------------------------------------------------------
 	override JsonApiStruct GetResponse(JsonApiStruct request)
 	{
 		EMCP_WB_LayersRequest req = EMCP_WB_LayersRequest.Cast(request);
 		EMCP_WB_LayersResponse resp = new EMCP_WB_LayersResponse();
 		resp.action = req.action;
+		resp.status = "error";
 
 		WorldEditor worldEditor = Workbench.GetModule(WorldEditor);
 		if (!worldEditor)
 		{
-			resp.status = "error";
 			resp.message = "WorldEditor module not available";
 			return resp;
 		}
@@ -100,166 +134,191 @@ class EMCP_WB_Layers : NetApiHandler
 		WorldEditorAPI api = worldEditor.GetApi();
 		if (!api)
 		{
-			resp.status = "error";
-			resp.message = "WorldEditorAPI not available";
+			resp.message = "WorldEditorAPI not available (play mode?)";
 			return resp;
 		}
 
-		resp.currentSubScene = api.GetCurrentSubScene();
+		int subScene = api.GetCurrentSubScene();
+		resp.currentSubScene = subScene;
+		if (req.subScene >= 0 && req.subScene != subScene && req.action != "list")
+		{
+			resp.message = "Only the current sub-scene (" + subScene + ") can be changed; sub-scene " + req.subScene + " is read-only from here";
+			return resp;
+		}
+
+		int activeId = api.GetCurrentEntityLayerId();
+		resp.activeLayer = api.GetSubsceneLayerPath(subScene, activeId);
 
 		if (req.action == "list")
 		{
-			// Enumerate layers by scanning all entities and collecting unique layer IDs
-			int entityCount = api.GetEditorEntityCount();
-			map<int, int> layerCounts = new map<int, int>();
+			int listScene = subScene;
+			if (req.subScene >= 0)
+				listScene = req.subScene;
 
-			for (int i = 0; i < entityCount; i++)
+			map<int, int> counts = new map<int, int>();
+			CountEntities(api, listScene, counts);
+
+			int gap;
+			for (int id = 0; id < MAX_LAYER_ID && gap < MAX_GAP; id++)
 			{
-				IEntitySource entSrc = api.GetEditorEntity(i);
-				if (!entSrc)
+				string path = api.GetSubsceneLayerPath(listScene, id);
+				if (path.IsEmpty())
+				{
+					gap++;
 					continue;
-
-				int lid = entSrc.GetLayerID();
-				if (layerCounts.Contains(lid))
-				{
-					int current = layerCounts.Get(lid);
-					layerCounts.Set(lid, current + 1);
 				}
-				else
-				{
-					layerCounts.Set(lid, 1);
-				}
-			}
 
-			// Output collected layers
-			for (int k = 0; k < layerCounts.Count(); k++)
-			{
-				int layerKey = layerCounts.GetKey(k);
-				int layerCount = layerCounts.GetElement(k);
-				resp.m_aLayerIDs.Insert(layerKey);
-				resp.m_aEntityCounts.Insert(layerCount);
+				gap = 0;
+				resp.m_aLayerIDs.Insert(id);
+				resp.m_aPaths.Insert(path);
+				resp.m_aEntityCounts.Insert(counts.Get(id));
+				resp.m_aVisible.Insert(api.IsEntityLayerVisible(listScene, id));
+				resp.m_aLocked.Insert(api.IsEntityLayerLocked(listScene, id));
+				resp.m_aActive.Insert(listScene == subScene && id == activeId);
 			}
 
 			resp.status = "ok";
-			resp.message = "Found " + layerCounts.Count().ToString() + " layers across " + entityCount.ToString() + " entities";
+			resp.message = "Found " + resp.m_aLayerIDs.Count() + " layers in sub-scene " + listScene;
+			return resp;
 		}
-		else if (req.action == "getActive")
+
+		if (req.action == "getActive")
 		{
-			resp.currentSubScene = api.GetCurrentSubScene();
+			resp.layerID = activeId;
+			resp.layerPath = resp.activeLayer;
 			resp.status = "ok";
-			resp.message = "Current sub-scene: " + resp.currentSubScene.ToString();
+			resp.message = "Active layer: '" + resp.activeLayer + "' (id " + activeId + ", sub-scene " + subScene + ")";
+			return resp;
 		}
-		else if (req.action == "getEntityLayer")
+
+		if (req.action == "create")
 		{
-			if (req.entityName == "")
+			if (req.name.IsEmpty())
 			{
-				resp.status = "error";
-				resp.message = "entityName parameter required for getEntityLayer";
+				resp.message = "name parameter required for create";
 				return resp;
 			}
 
-			int count = api.GetEditorEntityCount();
-			bool found = false;
-			for (int i = 0; i < count; i++)
+			string createdPath = api.CreateSubsceneLayer(subScene, req.name, req.parentPath);
+			int createdId = api.GetSubsceneLayerId(subScene, createdPath);
+			string check = api.GetSubsceneLayerPath(subScene, createdId);
+			if (createdPath.IsEmpty() || check.IsEmpty() || !check.EndsWith(req.name))
 			{
-				IEntitySource entSrc = api.GetEditorEntity(i);
-				if (entSrc && entSrc.GetName() == req.entityName)
-				{
-					resp.layerID = entSrc.GetLayerID();
-					found = true;
-					break;
-				}
+				resp.message = "Layer '" + req.name + "' was not created (returned path '" + createdPath + "')";
+				return resp;
 			}
 
-			if (found)
+			resp.layerID = createdId;
+			resp.layerPath = check;
+			resp.status = "ok";
+			resp.message = "Created layer '" + check + "' (id " + createdId + ")";
+			return resp;
+		}
+
+		if (req.action == "getEntityLayer" || req.action == "moveEntity")
+		{
+			IEntitySource entSrc = EMCP_WB_Util.FindByName(api, req.entityName);
+			if (!entSrc)
 			{
-				resp.status = "ok";
-				resp.message = "Entity '" + req.entityName + "' is on layer " + resp.layerID.ToString();
-			}
-			else
-			{
-				resp.status = "error";
 				resp.message = "Entity not found: " + req.entityName;
-			}
-		}
-		else if (req.action == "isVisible")
-		{
-			if (req.layerPath == "")
-			{
-				resp.status = "error";
-				resp.message = "layerPath parameter required for isVisible (use layer ID as string, e.g. '0')";
 				return resp;
 			}
 
-			int targetLayerID = req.layerPath.ToInt();
-
-			int subScene = resp.currentSubScene;
-			resp.layerVisible = api.IsEntityLayerVisible(subScene, targetLayerID);
-			resp.layerLocked = api.IsEntityLayerLocked(subScene, targetLayerID);
-			resp.layerID = targetLayerID;
-			resp.status = "ok";
-			resp.message = "Layer " + req.layerPath + ": visible=" + resp.layerVisible.ToString() + " locked=" + resp.layerLocked.ToString();
-		}
-		else if (req.action == "getInfo")
-		{
-			if (req.layerPath == "")
+			if (req.action == "moveEntity")
 			{
-				resp.status = "error";
-				resp.message = "layerPath parameter required for getInfo (use layer ID as string, e.g. '0')";
+				string moveInfo;
+				int moveTo = EMCP_WB_Util.ResolveLayer(api, req.layerPath, false, moveInfo);
+				if (req.layerPath.IsEmpty() || moveTo < 0)
+				{
+					resp.message = "moveEntity needs an existing layerPath: " + moveInfo;
+					return resp;
+				}
+
+				api.BeginEntityAction("MCP: move entity to layer");
+				bool movedOk = api.SetEntitySubsceneLayer(subScene, entSrc, api.GetSubsceneLayerPath(subScene, moveTo));
+				api.EndEntityAction();
+				if (!movedOk)
+				{
+					resp.message = "SetEntitySubsceneLayer returned false for '" + req.entityName + "'";
+					return resp;
+				}
+			}
+
+			resp.layerID = entSrc.GetLayerID();
+			resp.layerPath = api.GetEntitySubsceneLayer(subScene, entSrc);
+			resp.status = "ok";
+			resp.message = "Entity '" + req.entityName + "' is on layer '" + resp.layerPath + "' (id " + resp.layerID + ")";
+			return resp;
+		}
+
+		// Everything below works on one existing layer
+		string info;
+		int layerId = EMCP_WB_Util.ResolveLayer(api, req.layerPath, false, info);
+		if (req.layerPath.IsEmpty() || layerId < 0)
+		{
+			resp.message = "layerPath (layer name, path or id) required for " + req.action + ": " + info;
+			return resp;
+		}
+
+		string layerPath = api.GetSubsceneLayerPath(subScene, layerId);
+		if (layerPath.IsEmpty())
+		{
+			resp.message = "No layer with id " + layerId + " in sub-scene " + subScene;
+			return resp;
+		}
+
+		resp.layerID = layerId;
+		resp.layerPath = layerPath;
+
+		if (req.action == "setActive")
+		{
+			api.SetActiveSubsceneLayer(subScene, layerPath);
+			int nowActive = api.GetCurrentEntityLayerId();
+			resp.activeLayer = api.GetSubsceneLayerPath(subScene, nowActive);
+			if (nowActive != layerId)
+			{
+				resp.message = "SetActiveSubsceneLayer did not switch: active is still '" + resp.activeLayer + "'";
 				return resp;
 			}
 
-			int targetLayerID = req.layerPath.ToInt();
-
-			// Count entities on this layer
-			int totalEntities = api.GetEditorEntityCount();
-			int layerEntCount = 0;
-			for (int i = 0; i < totalEntities; i++)
-			{
-				IEntitySource es = api.GetEditorEntity(i);
-				if (es && es.GetLayerID() == targetLayerID)
-					layerEntCount++;
-			}
-
-			int subScene2 = resp.currentSubScene;
-			resp.layerID = targetLayerID;
-			resp.layerEntityCount = layerEntCount;
-			resp.layerVisible = api.IsEntityLayerVisible(subScene2, targetLayerID);
-			resp.layerActive = (api.GetCurrentSubScene() == targetLayerID);
-			resp.status = "ok";
-			resp.message = "Layer " + req.layerPath + ": " + layerEntCount.ToString() + " entities";
+			resp.message = "Active layer is now '" + layerPath + "'";
+		}
+		else if (req.action == "lock")
+		{
+			api.LockEntityLayer(subScene, layerId);
+			resp.message = "Layer '" + layerPath + "' locked";
+		}
+		else if (req.action == "unlock")
+		{
+			api.UnlockEntityLayer(subScene, layerId);
+			resp.message = "Layer '" + layerPath + "' unlocked";
 		}
 		else if (req.action == "toggleLock")
 		{
-			if (req.layerPath == "")
-			{
-				resp.status = "error";
-				resp.message = "layerPath parameter required for toggleLock (use layer ID as string, e.g. '0')";
-				return resp;
-			}
-
-			int targetLayerID = req.layerPath.ToInt();
-			int subScene3 = resp.currentSubScene;
-			bool isLocked = api.IsEntityLayerLocked(subScene3, targetLayerID);
-			if (isLocked)
-				api.UnlockEntityLayer(subScene3, targetLayerID);
+			if (api.IsEntityLayerLocked(subScene, layerId))
+				api.UnlockEntityLayer(subScene, layerId);
 			else
-				api.LockEntityLayer(subScene3, targetLayerID);
+				api.LockEntityLayer(subScene, layerId);
 
-			resp.layerLocked = !isLocked;
-			resp.layerID = targetLayerID;
-			resp.status = "ok";
-			if (isLocked)
-				resp.message = "Layer " + req.layerPath + " unlocked";
-			else
-				resp.message = "Layer " + req.layerPath + " locked";
+			resp.message = "Layer '" + layerPath + "' lock toggled";
+		}
+		else if (req.action == "isVisible" || req.action == "getInfo")
+		{
+			map<int, int> infoCounts = new map<int, int>();
+			CountEntities(api, subScene, infoCounts);
+			resp.layerEntityCount = infoCounts.Get(layerId);
+			resp.message = "Layer '" + layerPath + "': " + resp.layerEntityCount + " entities";
 		}
 		else
 		{
-			resp.status = "error";
-			resp.message = "Unknown action: " + req.action + ". Valid: list, getActive, getEntityLayer, isVisible, getInfo, toggleLock";
+			resp.message = "Unknown or unsupported action: " + req.action + ". Valid: list, getActive, setActive, create, getEntityLayer, moveEntity, isVisible, getInfo, lock, unlock, toggleLock. (delete, rename and setVisibility are not exposed by the Workbench script API.)";
+			return resp;
 		}
 
+		resp.layerVisible = api.IsEntityLayerVisible(subScene, layerId);
+		resp.layerLocked = api.IsEntityLayerLocked(subScene, layerId);
+		resp.layerActive = api.GetCurrentEntityLayerId() == layerId;
+		resp.status = "ok";
 		return resp;
 	}
 }

@@ -1,7 +1,7 @@
 /**
  * EMCP_WB_Terrain.c - Terrain operations handler
  *
- * Actions: getHeight, getBounds
+ * Actions: getHeight (x, z or a batch in "points" = "x z;x z;..."), getBounds
  * Called via NET API TCP protocol: APIFunc = "EMCP_WB_Terrain"
  */
 
@@ -10,12 +10,14 @@ class EMCP_WB_TerrainRequest : JsonApiStruct
 	string action;
 	string x;
 	string z;
+	string points;
 
 	void EMCP_WB_TerrainRequest()
 	{
 		RegV("action");
 		RegV("x");
 		RegV("z");
+		RegV("points");
 	}
 }
 
@@ -25,6 +27,7 @@ class EMCP_WB_TerrainResponse : JsonApiStruct
 	string message;
 	string action;
 	float height;
+	string heights;
 	string boundsMin;
 	string boundsMax;
 
@@ -34,6 +37,7 @@ class EMCP_WB_TerrainResponse : JsonApiStruct
 		RegV("message");
 		RegV("action");
 		RegV("height");
+		RegV("heights");
 		RegV("boundsMin");
 		RegV("boundsMax");
 	}
@@ -66,16 +70,44 @@ class EMCP_WB_Terrain : NetApiHandler
 			if (!api)
 			{
 				resp.status = "error";
-				resp.message = "WorldEditorAPI not available";
+				resp.message = "WorldEditorAPI not available (play mode?)";
 				return resp;
 			}
 
-			float fx = req.x.ToFloat();
-			float fz = req.z.ToFloat();
-			float surfaceY = api.GetTerrainSurfaceY(fx, fz);
-			resp.height = surfaceY;
+			string points = req.points;
+			if (points.IsEmpty())
+				points = req.x + " " + req.z;
+
+			array<string> list = {};
+			array<string> p = {};
+			points.Split(";", list, true);
+			int sampled;
+			foreach (string point : list)
+			{
+				p.Clear();
+				point.Split(" ", p, true);
+				if (p.Count() < 2)
+					continue;
+
+				float y = EMCP_WB_Util.SurfaceY(api, p[0].ToFloat(), p[1].ToFloat());
+				if (sampled == 0)
+					resp.height = y;
+				else
+					resp.heights += ";";
+
+				resp.heights += y.ToString();
+				sampled++;
+			}
+
+			if (sampled == 0)
+			{
+				resp.status = "error";
+				resp.message = "No valid point: give x and z, or points = 'x z;x z'";
+				return resp;
+			}
+
 			resp.status = "ok";
-			resp.message = "Terrain height at (" + fx.ToString() + ", " + fz.ToString() + "): " + surfaceY.ToString();
+			resp.message = "Sampled " + sampled + " point(s)";
 		}
 		else if (req.action == "getBounds")
 		{
@@ -84,8 +116,8 @@ class EMCP_WB_Terrain : NetApiHandler
 
 			if (result)
 			{
-				resp.boundsMin = boundsMinVec[0].ToString() + " " + boundsMinVec[1].ToString() + " " + boundsMinVec[2].ToString();
-				resp.boundsMax = boundsMaxVec[0].ToString() + " " + boundsMaxVec[1].ToString() + " " + boundsMaxVec[2].ToString();
+				resp.boundsMin = EMCP_WB_Util.V(boundsMinVec);
+				resp.boundsMax = EMCP_WB_Util.V(boundsMaxVec);
 				resp.status = "ok";
 				resp.message = "Terrain bounds retrieved";
 			}

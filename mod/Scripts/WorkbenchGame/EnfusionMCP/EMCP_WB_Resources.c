@@ -96,16 +96,54 @@ class EMCP_WB_Resources : NetApiHandler
 
 		if (req.action == "register")
 		{
-			bool result = resMgr.RegisterResourceFile(req.path, req.buildRuntime);
+			// RegisterResourceFile wants an absolute path; a project path ("Prefabs/X.et",
+			// "$addon:Prefabs/X.et") is resolved first.
+			string absolute = req.path;
+			if (!absolute.Contains(":\\") && !absolute.Contains(":/"))
+			{
+				if (!Workbench.GetAbsolutePath(req.path, absolute, true))
+				{
+					resp.status = "error";
+					resp.message = "File not found in the loaded projects: " + req.path;
+					return resp;
+				}
+			}
+
+			// Already registered: registering again raises a blocking "Reimport failed" dialog
+			MetaFile existing = resMgr.GetMetaFile(absolute);
+			if (existing)
+			{
+				resp.status = "ok";
+				resp.path = existing.GetResourceID();
+				resp.message = "Already registered: " + resp.path;
+				return resp;
+			}
+
+			if (!resMgr.RegisterResourceFile(absolute, req.buildRuntime))
+			{
+				resp.status = "error";
+				resp.message = "RegisterResourceFile returned false for: " + absolute;
+				return resp;
+			}
+
+			resMgr.WaitForFile(absolute, 5000);
+			MetaFile created = resMgr.GetMetaFile(absolute);
 			resp.status = "ok";
-			if (result)
-				resp.message = "Resource registered: " + req.path;
+			if (created)
+			{
+				// "{GUID}relative/path": the resource name to use in prefabs, layers and configs
+				resp.path = created.GetResourceID();
+				resp.message = "Registered: " + resp.path;
+			}
 			else
-				resp.message = "RegisterResourceFile returned false for: " + req.path;
+			{
+				resp.message = "Registered, but the .meta file is not readable yet: " + absolute;
+			}
 		}
 		else if (req.action == "rebuild")
 		{
-			resMgr.RebuildResourceFile(req.path, "", false);
+			// The configuration must be named: an empty one fails silently
+			resMgr.RebuildResourceFile(req.path, "PC", false);
 			resp.status = "ok";
 			resp.message = "Rebuild initiated for: " + req.path;
 		}

@@ -227,9 +227,16 @@ class EMCP_WB_ModifyEntity : NetApiHandler
 			BaseContainer entContainer = entSrc.ToBaseContainer();
 			if (entContainer)
 			{
-				api.SetVariableValue(entContainer, null, "angleX", angles[0].ToString());
-				api.SetVariableValue(entContainer, null, "angleY", angles[1].ToString());
-				api.SetVariableValue(entContainer, null, "angleZ", angles[2].ToString());
+				// The rotation of an entity is the single property "angles" (pitch yaw roll).
+				// angleX/angleY/angleZ exist only on a few classes: setting them elsewhere fails
+				// with "Property called: angleY not found" and the entity does not turn.
+				string anglesText = angles[0].ToString() + " " + angles[1].ToString() + " " + angles[2].ToString();
+				if (!api.SetVariableValue(entContainer, null, "angles", anglesText))
+				{
+					api.SetVariableValue(entContainer, null, "angleX", angles[0].ToString());
+					api.SetVariableValue(entContainer, null, "angleY", angles[1].ToString());
+					api.SetVariableValue(entContainer, null, "angleZ", angles[2].ToString());
+				}
 			}
 
 			api.EndEntityAction();
@@ -678,7 +685,12 @@ class EMCP_WB_ModifyEntity : NetApiHandler
 			EMCP_WB_EntityProperty rotProp = new EMCP_WB_EntityProperty();
 			rotProp.m_sName = "rotation";
 			rotProp.m_sType = "vector";
-			rotProp.m_sValue = angleX + " " + angleY + " " + angleZ;
+			string anglesValue;
+			entSrc.Get("angles", anglesValue);
+			if (anglesValue.IsEmpty())
+				anglesValue = angleX + " " + angleY + " " + angleZ;
+
+			rotProp.m_sValue = anglesValue;
 			resp.m_aProperties.Insert(rotProp);
 
 			resp.status = "ok";

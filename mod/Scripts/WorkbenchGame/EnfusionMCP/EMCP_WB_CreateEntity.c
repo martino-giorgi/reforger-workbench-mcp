@@ -5,8 +5,6 @@
  * Position and rotation are passed as "x y z" strings.
  * Called via NET API TCP protocol: APIFunc = "EMCP_WB_CreateEntity"
  *
- * NOTE: WorldEditorAPI.CreateEntity() is confirmed to exist in the 84-method API
- * (used by GameModeSetupConfigEntry and SCR_PrefabEditingPlugin internally).
  * The signature is: IEntitySource CreateEntity(string prefab, string name, int layerID,
  *                                              IEntitySource parent, vector pos, vector angles)
  */
@@ -18,6 +16,10 @@ class EMCP_WB_CreateEntityRequest : JsonApiStruct
 	string rotation;
 	string name;
 	int layerID;
+	//! Layer name/path (created if missing). Wins over layerID. Empty + layerID -1 = active layer.
+	string layer;
+	//! 1 = position Y is an offset above the terrain instead of an absolute height
+	int snapToTerrain;
 
 	void EMCP_WB_CreateEntityRequest()
 	{
@@ -26,6 +28,8 @@ class EMCP_WB_CreateEntityRequest : JsonApiStruct
 		RegV("rotation");
 		RegV("name");
 		RegV("layerID");
+		RegV("layer");
+		RegV("snapToTerrain");
 		layerID = -1;
 	}
 }
@@ -37,6 +41,7 @@ class EMCP_WB_CreateEntityResponse : JsonApiStruct
 	string entityName;
 	string entityClass;
 	string position;
+	string layer;
 
 	void EMCP_WB_CreateEntityResponse()
 	{
@@ -45,6 +50,7 @@ class EMCP_WB_CreateEntityResponse : JsonApiStruct
 		RegV("entityName");
 		RegV("entityClass");
 		RegV("position");
+		RegV("layer");
 	}
 }
 
@@ -53,19 +59,7 @@ class EMCP_WB_CreateEntity : NetApiHandler
 	//------------------------------------------------------------------------------------------------
 	static vector ParseVectorString(string str)
 	{
-		vector result = "0 0 0";
-		if (str == "")
-			return result;
-
-		array<string> parts = {};
-		str.Split(" ", parts, true);
-		if (parts.Count() >= 3)
-		{
-			result[0] = parts[0].ToFloat();
-			result[1] = parts[1].ToFloat();
-			result[2] = parts[2].ToFloat();
-		}
-		return result;
+		return EMCP_WB_Util.ParseVec(str);
 	}
 
 	//------------------------------------------------------------------------------------------------
@@ -103,18 +97,30 @@ class EMCP_WB_CreateEntity : NetApiHandler
 			return resp;
 		}
 
-		vector pos = ParseVectorString(req.position);
-		vector rot = ParseVectorString(req.rotation);
+		vector pos = EMCP_WB_Util.ParseVec(req.position);
+		vector rot = EMCP_WB_Util.ParseVec(req.rotation);
 
-		// Default to layer 0 if not specified
-		int targetLayer = req.layerID;
+		// Layer: by name (created if missing), else explicit id, else the active layer
+		string layerRef = req.layer;
+		if (layerRef.IsEmpty() && req.layerID >= 0)
+			layerRef = req.layerID.ToString();
+
+		int targetLayer = EMCP_WB_Util.ResolveLayer(api, layerRef, true, resp.layer);
 		if (targetLayer < 0)
-			targetLayer = 0;
+		{
+			resp.status = "error";
+			resp.message = resp.layer;
+			return resp;
+		}
+
+		float offsetY = pos[1];
+		if (req.snapToTerrain == 1)
+			pos[1] = EMCP_WB_Util.SurfaceY(api, pos[0], pos[2]) + offsetY;
 
 		// Entity name defaults to empty (auto-generated)
 		string entityName = req.name;
 
-		api.BeginEntityAction("CC: Create entity from prefab");
+		api.BeginEntityAction("MCP: Create entity from prefab");
 
 		// CreateEntity(prefab, name, layerID, parent, position, angles)
 		IEntitySource entSrc = api.CreateEntity(req.prefab, entityName, targetLayer, null, pos, rot);
@@ -133,11 +139,14 @@ class EMCP_WB_CreateEntity : NetApiHandler
 			api.RenameEntity(entSrc, entityName);
 		}
 
+		if (req.snapToTerrain == 1)
+			EMCP_WB_Util.FixHeight(api, entSrc, pos, offsetY);
+
 		api.EndEntityAction();
 
 		resp.entityName = entSrc.GetName();
 		resp.entityClass = entSrc.GetClassName();
-		resp.position = pos[0].ToString() + " " + pos[1].ToString() + " " + pos[2].ToString();
+		resp.position = EMCP_WB_Util.V(pos);
 		resp.status = "ok";
 		resp.message = "Entity created from prefab: " + req.prefab;
 
