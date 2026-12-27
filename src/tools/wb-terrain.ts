@@ -8,7 +8,7 @@ export function registerWbTerrain(server: McpServer, client: WorkbenchClient): v
     "wb_terrain",
     {
       description:
-        "Query terrain information. Get the terrain height at a world coordinate or get the world bounds (min/max extents).",
+        "Query terrain information. Get the terrain height at one world coordinate (x, z) or at many (points), or get the world bounds (min/max extents). Works in sub-scene worlds.",
       inputSchema: {
         action: z
           .enum(["getHeight", "getBounds"])
@@ -21,11 +21,15 @@ export function registerWbTerrain(server: McpServer, client: WorkbenchClient): v
           .number()
           .optional()
           .describe("World Z coordinate (required for getHeight)"),
+        points: z
+          .array(z.object({ x: z.number(), z: z.number() }))
+          .optional()
+          .describe("getHeight for several points at once (instead of x and z)"),
       },
     },
-    async ({ action, x, z: zCoord }) => {
+    async ({ action, x, z: zCoord, points }) => {
       try {
-        if (action === "getHeight" && (x === undefined || zCoord === undefined)) {
+        if (action === "getHeight" && !points?.length && (x === undefined || zCoord === undefined)) {
           return {
             content: [
               {
@@ -42,8 +46,17 @@ export function registerWbTerrain(server: McpServer, client: WorkbenchClient): v
         const params: Record<string, unknown> = { action };
         if (x !== undefined) params.x = String(x);
         if (zCoord !== undefined) params.z = String(zCoord);
+        if (points?.length) params.points = points.map((p) => `${p.x} ${p.z}`).join(";");
 
         const result = await client.call<Record<string, unknown>>("EMCP_WB_Terrain", params);
+
+        if (action === "getHeight" && points?.length) {
+          const heights = String(result.heights ?? "").split(";");
+          const rows = points.map((p, i) => `- (${p.x}, ${p.z}): ${heights[i] ?? "?"}`);
+          return {
+            content: [{ type: "text" as const, text: `**Terrain Heights**\n\n${rows.join("\n")}${formatConnectionStatus(client)}` }],
+          };
+        }
 
         if (action === "getHeight") {
           const height = result.height ?? result.y ?? "unknown";
@@ -59,6 +72,8 @@ export function registerWbTerrain(server: McpServer, client: WorkbenchClient): v
 
         // getBounds
         const lines = ["**World Bounds**\n"];
+        if (result.boundsMin !== undefined) lines.push(`- **Min:** ${result.boundsMin}`);
+        if (result.boundsMax !== undefined) lines.push(`- **Max:** ${result.boundsMax}`);
         if (result.minX !== undefined) lines.push(`- **Min X:** ${result.minX}`);
         if (result.minZ !== undefined) lines.push(`- **Min Z:** ${result.minZ}`);
         if (result.maxX !== undefined) lines.push(`- **Max X:** ${result.maxX}`);

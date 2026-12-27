@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { WorkbenchClient } from "../workbench/client.js";
-import { formatConnectionStatus, requireEditMode, requirePlayMode } from "../workbench/status.js";
+import { formatConnectionStatus, requireEditMode, waitForMode } from "../workbench/status.js";
 
 export function registerWbEditorTools(server: McpServer, client: WorkbenchClient): void {
   // wb_play — Switch to game mode (Play in Editor)
@@ -9,7 +9,7 @@ export function registerWbEditorTools(server: McpServer, client: WorkbenchClient
     "wb_play",
     {
       description:
-        "Switch Workbench to game (play) mode. Compiles scripts and launches the world for testing. Equivalent to pressing Play in the World Editor. Requires edit mode.",
+        "Switch Workbench to game (play) mode and wait until the game is actually running. Equivalent to pressing Play in the World Editor. Needs a world loaded in edit mode. Script changes on disk are NOT picked up by play: run wb_reload first. Then drive the game with wb_game.",
       inputSchema: {
         debugMode: z
           .boolean()
@@ -22,7 +22,7 @@ export function registerWbEditorTools(server: McpServer, client: WorkbenchClient
       },
     },
     async ({ debugMode, fullScreen }) => {
-      const modeErr = requireEditMode(client, "start play mode");
+      const modeErr = await requireEditMode(client, "start play mode");
       if (modeErr) {
         return { content: [{ type: "text" as const, text: modeErr + formatConnectionStatus(client) }] };
       }
@@ -31,13 +31,25 @@ export function registerWbEditorTools(server: McpServer, client: WorkbenchClient
         if (debugMode !== undefined) params.debugMode = debugMode;
         if (fullScreen !== undefined) params.fullScreen = fullScreen;
 
-        const result = await client.call<Record<string, unknown>>("EMCP_WB_EditorControl", params);
+        await client.call<Record<string, unknown>>("EMCP_WB_EditorControl", params, { timeout: 60_000 });
+        const started = await waitForMode(client, "play", 120_000);
+        if (!started) {
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: `Play was requested but Workbench did not enter play mode within 120 s. Check \`wb_dialogs\` and \`wb_log\` (level errors).${formatConnectionStatus(client)}`,
+              },
+            ],
+            isError: true,
+          };
+        }
 
         return {
           content: [
             {
               type: "text" as const,
-              text: `**Play Mode Started**\n\nWorkbench is now compiling and entering game mode.${result.message ? `\n${result.message}` : ""}${formatConnectionStatus(client)}`,
+              text: `**Play Mode Started**\n\nThe game is running. The player may still be spawning: \`wb_game\` status tells.${formatConnectionStatus(client)}`,
             },
           ],
         };
@@ -56,18 +68,20 @@ export function registerWbEditorTools(server: McpServer, client: WorkbenchClient
     "wb_stop",
     {
       description:
-        "Stop game mode and return to the World Editor. Equivalent to pressing Stop in the World Editor. Requires play mode.",
+        "Stop game mode and return to the World Editor, waiting until edit mode is back. Equivalent to pressing Stop in the World Editor.",
       inputSchema: {},
     },
     async () => {
-      const modeErr = requirePlayMode(client, "stop play mode");
-      if (modeErr) {
-        return { content: [{ type: "text" as const, text: modeErr + formatConnectionStatus(client) }] };
-      }
       try {
         const result = await client.call<Record<string, unknown>>("EMCP_WB_EditorControl", {
           action: "stop",
         });
+        if (!(await waitForMode(client, "edit", 60_000))) {
+          return {
+            content: [{ type: "text" as const, text: `Stop was requested but Workbench did not return to edit mode within 60 s.${formatConnectionStatus(client)}` }],
+            isError: true,
+          };
+        }
 
         return {
           content: [
@@ -101,7 +115,7 @@ export function registerWbEditorTools(server: McpServer, client: WorkbenchClient
       },
     },
     async ({ path }) => {
-      const modeErr = requireEditMode(client, "save");
+      const modeErr = await requireEditMode(client, "save");
       if (modeErr) {
         return { content: [{ type: "text" as const, text: modeErr + formatConnectionStatus(client) }] };
       }

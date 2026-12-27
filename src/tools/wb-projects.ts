@@ -80,7 +80,10 @@ export function registerWbProjects(server: McpServer, client: WorkbenchClient): 
         // list
         const result = await client.call<Record<string, unknown>>("GetLoadedProjects");
 
-        const projects = Array.isArray(result.projects)
+        // The built-in answers with the key "Loaded Projects" (with a space)
+        const projects = Array.isArray(result["Loaded Projects"])
+          ? (result["Loaded Projects"] as unknown[])
+          : Array.isArray(result.projects)
           ? result.projects
           : Array.isArray(result.addons)
             ? result.addons

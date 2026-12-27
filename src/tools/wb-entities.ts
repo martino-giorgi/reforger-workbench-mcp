@@ -62,7 +62,7 @@ export function registerWbEntityTools(server: McpServer, client: WorkbenchClient
     "wb_entity_create",
     {
       description:
-        "Create a new entity in the World Editor from a prefab. Optionally set position, rotation, name, and target layer. Only works in edit mode (not play mode).",
+        "Create a new entity in the World Editor from a prefab. Optionally set position, rotation, name, and target layer (created if missing; default = the active layer). With snapToTerrain the Y of position is a height above the ground. For many entities use wb_world create. Only works in edit mode (not play mode).",
       inputSchema: {
         prefab: z
           .string()
@@ -82,11 +82,15 @@ export function registerWbEntityTools(server: McpServer, client: WorkbenchClient
         layerPath: z
           .string()
           .optional()
-          .describe("Target layer path (e.g., 'default/MyLayer'). Uses active layer if omitted."),
+          .describe("Target layer name or path (e.g., 'MyLayer'). Created if missing. Uses the active layer if omitted."),
+        snapToTerrain: z
+          .boolean()
+          .optional()
+          .describe("Treat the Y of position as an offset above the terrain instead of an absolute height"),
       },
     },
-    async ({ prefab, position, rotation, name, layerPath }) => {
-      const modeErr = requireEditMode(client, "create entity");
+    async ({ prefab, position, rotation, name, layerPath, snapToTerrain }) => {
+      const modeErr = await requireEditMode(client, "create entity");
       if (modeErr) {
         return { content: [{ type: "text" as const, text: modeErr + formatConnectionStatus(client) }] };
       }
@@ -95,16 +99,17 @@ export function registerWbEntityTools(server: McpServer, client: WorkbenchClient
         if (position) params.position = position;
         if (rotation) params.rotation = rotation;
         if (name) params.name = name;
-        if (layerPath) params.layerPath = layerPath;
+        if (layerPath) params.layer = layerPath;
+        if (snapToTerrain) params.snapToTerrain = 1;
 
         const result = await client.call<Record<string, unknown>>("EMCP_WB_CreateEntity", params);
 
         const lines: string[] = ["**Entity Created**\n"];
-        if (result.name) lines.push(`- **Name:** ${result.name}`);
+        if (result.entityName || result.name) lines.push(`- **Name:** ${result.entityName || result.name}`);
         lines.push(`- **Prefab:** ${prefab}`);
-        if (position) lines.push(`- **Position:** ${position}`);
+        if (result.position || position) lines.push(`- **Position:** ${result.position || position}`);
         if (rotation) lines.push(`- **Rotation:** ${rotation}`);
-        if (layerPath) lines.push(`- **Layer:** ${layerPath}`);
+        if (result.layer || layerPath) lines.push(`- **Layer:** ${result.layer || layerPath}`);
         if (result.id) lines.push(`- **ID:** ${result.id}`);
 
         return { content: [{ type: "text" as const, text: lines.join("\n") + formatConnectionStatus(client) }] };
@@ -128,7 +133,7 @@ export function registerWbEntityTools(server: McpServer, client: WorkbenchClient
       },
     },
     async ({ name }) => {
-      const modeErr = requireEditMode(client, "delete entity");
+      const modeErr = await requireEditMode(client, "delete entity");
       if (modeErr) {
         return { content: [{ type: "text" as const, text: modeErr + formatConnectionStatus(client) }] };
       }
@@ -292,7 +297,7 @@ export function registerWbEntityTools(server: McpServer, client: WorkbenchClient
       // Only require edit mode for mutating actions, not read-only ones
       const READ_ONLY_ACTIONS = ["getProperty", "listProperties", "listArrayItems", "getWorldTransform", "makeVisible"];
       if (!READ_ONLY_ACTIONS.includes(action)) {
-        const modeErr = requireEditMode(client, "modify entity");
+        const modeErr = await requireEditMode(client, "modify entity");
         if (modeErr) {
           return { content: [{ type: "text" as const, text: modeErr + formatConnectionStatus(client) }] };
         }

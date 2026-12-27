@@ -2,6 +2,33 @@
 
 MCP server for Arma Reforger modding. Describe what you want to build, and Claude handles everything — API research, code generation, project scaffolding, Workbench control, and in-editor testing. Zero modding experience required.
 
+## What this fork adds
+
+This repository is a fork of [steffenbk/enfusion-mcp-BK](https://github.com/steffenbk/enfusion-mcp-BK). It keeps every tool of the original and reworks the live Workbench side so that an agent can run the whole edit → reload → play → check loop without a person clicking or pasting logs.
+
+| Tool | What it does |
+|------|--------------|
+| `wb_exec` | Run Enforce Script in the running Workbench, in edit or play mode, with no reload. Compile errors come back with a line number; runtime faults are read from the log. |
+| `wb_input` | Simulated player input in play mode: walk, look, aim, fire, jump, drive. Fed to the engine every frame, no window focus needed, everything expires by itself. |
+| `wb_game` | Play-mode test bench: player status, teleport, give items, spawn prefabs, time, weather, health, enter/exit vehicles, nearby entities, list and perform user actions, open menus, dump the widget tree. |
+| `wb_reload` | Validate, leave play mode, save, reload scripts through the built-in `ReloadScripts`, answer the known "Resources are leaking" assertion, report the new errors, optionally re-enter play. |
+| `wb_validate_scripts` | Compile-check the scripts on disk without reloading anything. |
+| `wb_wait` | Wait for a condition (mode, player spawned, log line, script expression) instead of sleeping; stops early if a dialog blocks Workbench. |
+| `wb_log` | Read the log of the running Workbench: marks, filters, and a grouped verdict (`summary`). |
+| `wb_dialogs` | See and answer the modal dialogs that freeze the NET API (Qt and native), from outside the process. |
+| `wb_world` | Camera, entities around a point, batch create/move/delete resting on the terrain, in a layer by name. Works in sub-scene worlds. |
+| `wb_screenshot` | The 3D viewport rendered by the engine, or the whole editor window including HUD and menus. |
+
+Other changes:
+
+- **Handlers live in the Workbench profile** (`<profile>/scripts/WorkbenchGame/EnfusionMCP`), not in your mod: one copy serves every project and nothing can be published with a mod by accident. `wb_connect` installs and updates them and removes copies left in mods by older versions.
+- **Mode detection** is `edit` / `play` / `no_world`, asked from Workbench each time. The editor API stays valid during play, so the old "API is null means play" test was wrong in both directions.
+- **No surprise second instance**: when a Workbench process exists but its NET API is not answering, the server reports why (starting up, blocked by a dialog) instead of launching another one.
+- **Launch** passes `-addonsDir` (avoids the "Missing Addon" dialog) and `-scriptAuthorizeAll`.
+- Fixed: layers by name, terrain height in sub-scene worlds, entity rotation (`angles`, not `angleY`), target layer of `wb_entity_create`, `wb_projects list`, resource registration returning the GUID.
+
+The window, dialog and capture tools need Windows (PowerShell and UI Automation).
+
 ## Install
 
 ### Claude Code (Windows)
@@ -52,7 +79,7 @@ Restart Claude Desktop. Verify with `/mcp`.
 
 ### Workbench Plugin
 
-The live Workbench tools (`wb_*`) require handler scripts running inside Workbench. These ship with the package in `mod/Scripts/WorkbenchGame/EnfusionMCP/` and are installed automatically when Claude launches Workbench via `wb_launch`.
+The live Workbench tools (`wb_*`) require handler scripts running inside Workbench. These ship with the package in `mod/Scripts/WorkbenchGame/EnfusionMCP/` and are installed into the Workbench profile (`<profile>/scripts/WorkbenchGame/EnfusionMCP`) by `wb_connect`, `wb_reload` and `wb_launch`, and loaded into a running Workbench without a restart.
 
 ## Usage
 

@@ -51,6 +51,11 @@ import { registerScenarioCreate } from "./tools/scenario-create.js";
 import { registerAnimationGraph } from "./tools/animation-graph.js";
 import { registerWbKnowledge } from "./tools/wb-knowledge.js";
 import { registerBuildingSetup } from "./tools/building-setup.js";
+import { registerWbWorld } from "./tools/wb-world.js";
+import { registerWbGame } from "./tools/wb-game.js";
+import { registerWbDialogs } from "./tools/wb-dialogs.js";
+import { registerWbLog } from "./tools/wb-log.js";
+import { registerWbRuntime } from "./tools/wb-runtime.js";
 import type { Config } from "./config.js";
 
 export function registerTools(server: McpServer, config: Config): void {
@@ -86,7 +91,7 @@ export function registerTools(server: McpServer, config: Config): void {
   registerWbLaunch(server, config, wbClient);
   registerWbConnect(server, wbClient);
   registerWbDiagnose(server, wbClient);
-  registerWbReload(server, wbClient);
+  registerWbReload(server, wbClient, config);
   registerWbEditorTools(server, wbClient);
   registerWbExecuteAction(server, wbClient);
   registerWbEntityTools(server, wbClient);
@@ -102,6 +107,11 @@ export function registerTools(server: McpServer, config: Config): void {
   registerWbProjects(server, wbClient);
   registerWbValidate(server, wbClient);
   registerWbState(server, wbClient);
+  registerWbWorld(server, wbClient);
+  registerWbGame(server, wbClient);
+  registerWbDialogs(server);
+  registerWbLog(server, config);
+  registerWbRuntime(server, wbClient, config);
   registerScenarioTools(server, wbClient);
   registerScenarioCreate(server, config);
 

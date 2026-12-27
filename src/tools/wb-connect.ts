@@ -7,11 +7,13 @@ export function registerWbConnect(server: McpServer, client: WorkbenchClient): v
     "wb_connect",
     {
       description:
-        "Test connection to Arma Reforger Workbench. Returns connection status and current editor mode. Use this to verify Workbench is running with the NET API enabled.",
+        "Connect to the running Arma Reforger Workbench: installs or updates this server's handler scripts in the Workbench profile (not in any mod), loads them with a script reload if they changed, and returns the connection status and editor mode. Run it once after updating this MCP server, or when a tool reports an unknown API function. Never launches Workbench.",
       inputSchema: {},
     },
     async () => {
       try {
+        // Install or update the handler scripts (in the Workbench profile) and load them
+        const sync = await client.syncHandlers();
         const alive = await client.ping();
         if (!alive) {
           return {
@@ -31,6 +33,7 @@ export function registerWbConnect(server: McpServer, client: WorkbenchClient): v
         const lines: string[] = [];
         lines.push("**Workbench Connected**\n");
         lines.push(`- **Status:** Connected`);
+        lines.push(`- **Handlers:** ${sync.note}`);
         if (details.mode) lines.push(`- **Mode:** ${details.mode}`);
         if (details.message) lines.push(`- **Info:** ${details.message}`);
 

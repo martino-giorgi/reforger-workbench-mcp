@@ -3,23 +3,23 @@ import { z } from "zod";
 import type { WorkbenchClient } from "../workbench/client.js";
 import { formatConnectionStatus, requireEditMode } from "../workbench/status.js";
 
-const MUTATING_LAYER_ACTIONS = new Set(["create", "delete", "rename", "toggleLock"]);
+const MUTATING_LAYER_ACTIONS = new Set(["create", "setActive", "moveEntity", "lock", "unlock", "toggleLock"]);
 
 export function registerWbLayers(server: McpServer, client: WorkbenchClient): void {
   server.registerTool(
     "wb_layers",
     {
       description:
-        "Manage layers in the World Editor. List layers, create/delete layers, rename, set active layer, query visibility, get layer info, or toggle lock. Create/delete/rename/toggleLock only work in edit mode.",
+        "Manage the layers of the current sub-scene in the World Editor: list them (id, path, entity count, visible, locked, active), create one, set the active layer (where new entities go), move an entity to a layer, get info, lock/unlock. A layer is given by name/path or numeric id. Deleting, renaming and hiding layers is not exposed by the Workbench script API.",
       inputSchema: {
         action: z
           .enum([
             "list",
+            "getActive",
             "create",
-            "delete",
-            "rename",
             "setActive",
-            "setVisibility",
+            "moveEntity",
+            "getEntityLayer",
             "lock",
             "unlock",
             "isVisible",
@@ -29,8 +29,12 @@ export function registerWbLayers(server: McpServer, client: WorkbenchClient): vo
           .describe("Layer management action to perform"),
         subScene: z
           .number()
-          .default(0)
-          .describe("SubScene index (default 0, the main scene)"),
+          .optional()
+          .describe("list only: sub-scene index to list (default: the current one; 0 is the parent world)"),
+        entityName: z
+          .string()
+          .optional()
+          .describe("Entity name for moveEntity / getEntityLayer"),
         layerPath: z
           .string()
           .optional()
@@ -43,37 +47,34 @@ export function registerWbLayers(server: McpServer, client: WorkbenchClient): vo
           .string()
           .optional()
           .describe("Parent layer path for create (e.g., 'default')"),
-        visible: z
-          .boolean()
-          .optional()
-          .describe("Visibility state for setVisibility (true = visible, false = hidden)"),
       },
     },
-    async ({ action, subScene, layerPath, name, parentPath, visible }) => {
+    async ({ action, subScene, entityName, layerPath, name, parentPath }) => {
       if (MUTATING_LAYER_ACTIONS.has(action)) {
-        const modeErr = requireEditMode(client, `${action} layer`);
+        const modeErr = await requireEditMode(client, `${action} layer`);
         if (modeErr) {
           return { content: [{ type: "text" as const, text: modeErr + formatConnectionStatus(client) }] };
         }
       }
       try {
-        const params: Record<string, unknown> = { action, subScene };
+        const params: Record<string, unknown> = { action };
+        if (subScene !== undefined) params.subScene = subScene;
+        if (entityName) params.entityName = entityName;
         if (layerPath) params.layerPath = layerPath;
         if (name) params.name = name;
         if (parentPath) params.parentPath = parentPath;
-        if (visible !== undefined) params.visible = visible;
 
         const result = await client.call<Record<string, unknown>>("EMCP_WB_Layers", params);
 
         if (action === "list") {
-          const layers = Array.isArray(result.layers) ? result.layers : [];
+          const layers = (Array.isArray(result.layers) ? result.layers : []).filter((l) => l && typeof l === "object");
           if (layers.length === 0) {
             return {
               content: [{ type: "text" as const, text: `**No layers found.**${formatConnectionStatus(client)}` }],
             };
           }
 
-          const lines = [`**Layers** (SubScene ${subScene})\n`];
+          const lines = [`**Layers** (sub-scene ${subScene ?? result.currentSubScene})\n`];
           for (const layer of layers) {
             const l = layer as Record<string, unknown>;
             const path = l.path || l.name || "(unnamed)";
@@ -83,7 +84,7 @@ export function registerWbLayers(server: McpServer, client: WorkbenchClient): vo
             if (l.visible === false) flags.push("HIDDEN");
             const flagStr = flags.length > 0 ? ` [${flags.join(", ")}]` : "";
             const entityCount = l.entityCount !== undefined ? ` (${l.entityCount} entities)` : "";
-            lines.push(`- ${path}${flagStr}${entityCount}`);
+            lines.push(`- ${path} (id ${l.layerID})${flagStr}${entityCount}`);
           }
 
           if (result.activeLayer) {
@@ -115,10 +116,7 @@ export function registerWbLayers(server: McpServer, client: WorkbenchClient): vo
 
         const actionLabels: Record<string, string> = {
           create: `Created layer "${name || "(unnamed)"}"${parentPath ? ` under ${parentPath}` : ""}`,
-          delete: `Deleted layer "${layerPath}"`,
-          rename: `Renamed layer "${layerPath}" to "${name}"`,
           setActive: `Set active layer to "${layerPath}"`,
-          setVisibility: `Set "${layerPath}" visibility to ${visible ? "visible" : "hidden"}`,
           lock: `Locked layer "${layerPath}"`,
           unlock: `Unlocked layer "${layerPath}"`,
           isVisible: `Queried visibility of layer "${layerPath}"`,
